@@ -352,6 +352,101 @@ see [Sub-Agent-Aware Routing](../routing_algorithms/subagent_routing.md).
 | `target` | Yes | Target used for parent and harness-maintenance requests. |
 | `subagents` | No | Nested `passthrough` or `llm_classifier` policy used only for delegated sub-agent work. Nested classifiers currently support only `mode = "custom"`. |
 
+### `delegation`
+
+The lead calls `switchyard_delegate(target, assignment)` to start a specialist
+on a copy of the conversation. Give a short objective, such as "Translate the
+last section and preserve names." The harness supplies the source material from
+history. The specialist can use approved tools across multiple turns and returns
+control with `switchyard_handback(status, summary)`.
+
+By default the lead inherits the specialist's visible turns. For a self-contained
+result, call `switchyard_delegate(target, assignment, inherit_trajectory=false)`.
+The specialist still sees the same history and can use the same tools. Only its
+status and summary return to the lead. The summary must include the full result
+or blocker. This choice applies to one call and leaves `review` unchanged.
+
+```toml
+[routes.team]
+id = "team"
+type = "delegation"
+orchestrator_target = "strong"
+
+[[routes.team.delegates]]
+target = "weak"
+description = "English to Spanish translation"
+when = "The source text is self-contained."
+reason = "Reduce translation cost."
+review = "material"
+```
+
+Set `orchestrator_target` to a local target name. Add one or more unique delegates.
+
+| Delegate field | Meaning |
+|---|---|
+| `target` | Local LLM target name, distinct from the orchestrator. |
+| `description` | The specialist's strengths. |
+| `when` | Conditions for sending work to this specialist. |
+| `reason` | Motivation, such as a quality requirement. Defaults to reducing inference cost. |
+| `review` | `material` (default) checks for consequential errors. `verify` requests a detailed check. `preserve` asks the orchestrator to keep the output verbatim and flag concerns separately. |
+
+Review settings guide the lead. Enforce exact output in the harness if required.
+
+#### Run a specialist
+
+1. Use `AlgorithmFactory.build_configured()` and `target_models()` to resolve
+   the lead and specialist clients. Save the full history before routing. Check
+   the requested target against this turn's tool enum. Authorize that target to
+   see the instructions, messages, tool arguments and results before sharing them.
+2. Fork the saved history and append the required assignment. Each sibling starts
+   from the same snapshot without pending calls, private reasoning or the lead's
+   routing prompt. Only pass work tools approved for that specialist.
+3. Keep calling the same specialist through the harness's instrumented client.
+   Append its messages, execute work tools and append each matching result.
+   Record usage for every call. A text response alone leaves the specialist active.
+4. End the fork on a sole `switchyard_handback` call with a nonempty
+   `summary` and a `status` of `completed`, `blocked` or `needs_review`. The lead
+   can review completed work, address a blocker or check a flagged result.
+5. Pair every pending lead call with its result first. For calls with
+   `inherit_trajectory=false`, put the status and summary in that result and
+   skip the fork when merging. For all other calls, append the specialist's
+   new visible turns in delegation order, including tool calls, outputs and a
+   matching handback acknowledgement identifying the target and delegation ID.
+   Resume the lead with the combined history. The shared prefix appears once.
+
+The [Python example](../../examples/delegation/harness.py) runs this loop for
+Chat Completions. Its `work_tools` argument accepts pairs of Chat function
+definitions and async handlers approved for both models. The specialist gets
+handback instead of delegation. The example displays completed text from inherited forks
+and marks it as visible to the lead. Set `specialist_turn_limit` to enforce a
+per-fork budget. The default has no specialist turn cap. Hitting a limit raises
+an error and never reports success.
+
+The Python helper prepares the initial request for either Chat or Responses.
+Supply the full history because a provider's `previous_response_id` cannot
+reconstruct the lead's conversation on a different model.
+
+```python
+from switchyard.libsy.delegation import specialist_request
+
+original = {
+    "instructions": "Preserve proper names.",
+    "input": [{"role": "user", "content": "Translate 'Hello, Sam' into Spanish."}],
+}
+body = specialist_request(original, assignment="Translate the greeting.")
+```
+
+Switchyard skips injection on compaction, restricted tool choices, and requests
+already defining the reserved function.
+
+To run the example, install the Python bindings from this checkout and set the
+provider URL and model IDs in [`routes.toml`](../../examples/delegation/routes.toml).
+The example uses an OpenAI-compatible provider without authentication.
+
+```bash
+python3 examples/delegation/harness.py "Translate Hello into Spanish using the specialist."
+```
+
 ### `random`
 
 Splits traffic across targets. See

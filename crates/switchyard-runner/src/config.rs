@@ -824,6 +824,11 @@ impl DeploymentConfig {
                     )));
                 }
             }
+            if matches!(config.algorithm, AlgorithmSpec::Delegation { .. }) && config.tool_calling == Some(false) {
+                return Err(RunnerError::configuration(format!(
+                    "delegation route {route_name} requires tool calling"
+                )));
+            }
             if config.context_window == Some(0) {
                 return Err(RunnerError::configuration(format!(
                     "route {route_name} context_window must be greater than zero"
