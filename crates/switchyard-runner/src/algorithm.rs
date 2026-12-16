@@ -416,6 +416,8 @@ pub enum AlgorithmSpec {
     Delegation {
         /// Target that receives each orchestrator turn.
         orchestrator_target: String,
+        /// Dedicated destination for forward_image, separate from ordinary delegates.
+        image_target: Option<String>,
         /// Specialist targets available to the harness.
         delegates: Vec<libsy::Delegate>,
     },
@@ -1293,7 +1295,13 @@ impl AlgorithmSpec {
     pub fn callable_target_names(&self) -> Vec<&str> {
         let mut names = self.routing_target_names();
         // The host needs specialist client IDs, but only the orchestrator can answer a turn.
-        if let Self::Delegation { delegates, .. } = self {
+        if let Self::Delegation {
+            delegates,
+            image_target,
+            ..
+        } = self
+        {
+            names.extend(image_target.as_deref());
             names.extend(delegates.iter().map(|d| d.target.as_str()));
         }
         names.extend(self.judge_target_names());
@@ -2031,21 +2039,26 @@ fn build_algorithm(
         AlgorithmSpec::Noop { .. } => Ok(Arc::new(Noop {})),
         AlgorithmSpec::Delegation {
             orchestrator_target,
+            image_target,
             delegates,
         } => {
             let lead = resolve_target_model_id(route_name, orchestrator_target, targets)?;
-            let mut delegates = delegates.clone();
-            for delegate in &mut delegates {
-                let target = resolve_target_model_id(route_name, &delegate.target, targets)?;
+            let specialist = |name: &str| {
+                let target = resolve_target_model_id(route_name, name, targets)?;
                 if target == lead {
                     return Err(AlgorithmConfigError::new(format!(
                         "delegation route {route_name} cannot delegate to its orchestrator"
                     )));
                 }
-                // Use the approved binding when target requirements select an alternative.
-                delegate.target = target.to_string();
+                Ok(target)
+            };
+            // Use the approved binding when target requirements select an alternative.
+            let image_target = image_target.as_deref().map(specialist).transpose()?;
+            let mut delegates = delegates.clone();
+            for delegate in &mut delegates {
+                delegate.target = specialist(&delegate.target)?.to_string();
             }
-            let algorithm = libsy::Delegation::new(&delegates).map_err(|error| {
+            let algorithm = libsy::Delegation::new(&delegates, image_target).map_err(|error| {
                 AlgorithmConfigError::new(format!("delegation route {route_name}: {error}"))
             })?;
             Ok(Arc::new(algorithm))

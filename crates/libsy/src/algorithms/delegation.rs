@@ -7,7 +7,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use serde::Deserialize;
 use serde_json::json;
-use switchyard_protocol::{Category, Request, Tool, ToolChoice, ToolDefinition};
+use switchyard_protocol::{Category, ModelId, Request, Tool, ToolChoice, ToolDefinition};
 
 use super::util::prompts::{drop_exact_replay, prepend_system_prompt};
 use crate::{Algorithm, Driver, Result, RoutingOutcome};
@@ -53,11 +53,15 @@ pub enum Review {
 pub struct Delegation {
     prompt: String,
     tool: ToolDefinition,
+    image_target: Option<ModelId>,
 }
 
 impl Delegation {
     /// Compile stable instructions and a bounded tool schema once per route.
-    pub fn new(delegates: &[Delegate]) -> std::result::Result<Self, &'static str> {
+    pub fn new(
+        delegates: &[Delegate],
+        image_target: Option<ModelId>,
+    ) -> std::result::Result<Self, &'static str> {
         if delegates.is_empty() {
             return Err("at least one delegate is required");
         }
@@ -120,7 +124,11 @@ impl Delegation {
             }),
             strict: Some(false),
         };
-        Ok(Self { prompt, tool })
+        Ok(Self {
+            prompt,
+            tool,
+            image_target,
+        })
     }
 }
 
@@ -150,6 +158,10 @@ impl Algorithm for Delegation {
             drop_exact_replay(llm);
             prepend_system_prompt(llm, &self.prompt);
             llm.tools.push(Tool::Function(self.tool.clone()));
+            if let Some(image_target) = &self.image_target {
+                // Only the host needs the resolved target. The lead chooses an action.
+                driver.set_evidence(json!({"image_target": image_target}));
+            }
         }
         Ok(RoutingOutcome::route_to(target, vec![], request))
     }

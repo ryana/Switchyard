@@ -192,6 +192,16 @@ fn delegation_validates_targets_and_policy() {
             "target = \"missing\"",
             "unknown target",
         ),
+        (
+            r#"image_target = "vision""#,
+            r#"image_target = "lead""#,
+            "cannot delegate to its orchestrator",
+        ),
+        (
+            r#"image_target = "vision""#,
+            r#"image_target = "missing""#,
+            "unknown target",
+        ),
         ("material", "unknown", "unknown variant"),
         ("English to Spanish translation", " ", "nonempty"),
     ] {

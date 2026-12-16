@@ -16,6 +16,7 @@ else:
     import tomli as tomllib
 
 from switchyard.libsy import AlgorithmFactory, Step
+from switchyard.libsy.deferred_images import DeferredImages
 from switchyard.libsy.delegation import (
     HANDBACK,
     specialist_request,
@@ -25,7 +26,8 @@ from switchyard.libsy.delegation import (
 from switchyard.translation import TranslationEngine
 
 SOURCE = Path(__file__).with_name("routes.toml").read_text()
-CLIENTS = tomllib.loads(SOURCE)["llm_clients"]
+CONFIG = tomllib.loads(SOURCE)
+CLIENTS = CONFIG["llm_clients"]
 TEAM = AlgorithmFactory.from_toml(SOURCE).build_configured()["team"]
 TARGETS = TEAM.target_models()
 CODEC = TranslationEngine()
@@ -128,10 +130,14 @@ def merge_forks(history, answer, results, forks):
 
 async def run(prompt, provider=complete, *, work_tools=(), specialist_turn_limit=None):
     """Supply (Chat function definition, async handler) pairs approved for both models."""
+    defer_images = "image_target" in CONFIG["routes"]["team"]
+    reserved = {"switchyard_delegate", HANDBACK}
+    if defer_images:
+        reserved.update({"forward_image", "attach_image"})
     definitions, handlers = [], {}
     for definition, handler in work_tools:
         name = definition["function"]["name"]
-        if name in {"switchyard_delegate", HANDBACK} or name in handlers:
+        if name in reserved or name in handlers:
             raise ValueError("Reserved or duplicate work tool")
         definitions.append(definition)
         handlers[name] = handler
@@ -143,11 +149,18 @@ async def run(prompt, provider=complete, *, work_tools=(), specialist_turn_limit
         return result["choices"][0]["message"]
 
     history = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else list(prompt)
+    images = DeferredImages(history) if defer_images else None
+    if images:
+        history = images.history
     for _ in range(4):
         original = {"model": "team", "messages": history}
         if definitions:
             original["tools"] = definitions
-        request = CODEC.decode_request("openai_chat", original)
+        # Only the lead's copy includes images it has asked to inspect.
+        lead = original
+        if images:
+            lead = {**original, "messages": images.lead_view(history)}
+        request = CODEC.decode_request("openai_chat", lead)
         step = await anext(TEAM.run_stream(request["request"]))
         if not isinstance(step, Step.Done):
             raise RuntimeError("Delegation should select the lead without a model call")
@@ -158,6 +171,10 @@ async def run(prompt, provider=complete, *, work_tools=(), specialist_turn_limit
             for tool in body["tools"]
             if tool["function"]["name"] == "switchyard_delegate"
         )
+        if images:
+            # Eligibility rules can replace the configured target on this turn.
+            image_target = outcome.metadata.evidence["image_target"]
+            body["tools"].extend(images.tools())
         answer = await call(outcome.selected_model_ids[0], body)
         if not answer.get("tool_calls"):
             return answer["content"]
@@ -165,12 +182,26 @@ async def run(prompt, provider=complete, *, work_tools=(), specialist_turn_limit
         results, forks = [], []
         for tool in answer["tool_calls"]:
             function = tool["function"]
-            if function["name"] != "switchyard_delegate":
+            name = function["name"]
+            source = original
+            destinations = allowed
+            if images and name == "attach_image":
+                ids = images.attach(json.loads(function["arguments"]))
+                results.append(tool_result(tool, {"attached": ids}))
+                continue
+            if images and name == "forward_image":
+                messages, args = images.forward(
+                    history, json.loads(function["arguments"]), image_target
+                )
+                destinations = [image_target]
+                source = {**original, "messages": messages}
+            elif name == "switchyard_delegate":
+                args = json.loads(function["arguments"])
+            else:
                 results.append(await execute_work(tool, handlers))
                 continue
-            args = json.loads(function["arguments"])
             receipt, trajectory = await switchyard_delegate(
-                call, allowed, original, args, handlers, specialist_turn_limit
+                call, destinations, source, args, handlers, specialist_turn_limit
             )
             results.append(tool_result(tool, receipt))
             if args.get("inherit_trajectory", True):

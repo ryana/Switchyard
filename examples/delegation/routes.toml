@@ -12,10 +12,15 @@ llm_client = "local"
 id = "small"
 llm_client = "local"
 
+[targets.vision]
+id = "small-vision"
+llm_client = "local"
+
 [routes.team]
 id = "team"
 type = "delegation"
 orchestrator_target = "lead"
+image_target = "vision"
 
 [[routes.team.delegates]]
 target = "translator"

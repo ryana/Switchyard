@@ -347,9 +347,10 @@ async fn delegation_offers_only_the_approved_specialist_binding() {
         r#"
 type = "delegation"
 orchestrator_target = "capable"
+image_target = "judge"
 delegates = [{target = "fast", description = "Summaries", when = "Short notes"}]
 "#,
-        "",
+        r#"judge = ["approved_judge"]"#,
     );
     let configured = AlgorithmFactory::from_toml(&source)
         .expect("deployment")
@@ -371,6 +372,12 @@ delegates = [{target = "fast", description = "Summaries", when = "Short notes"}]
         tool.parameters["properties"]["target"]["enum"],
         json!(["private_fast"])
     );
+    assert_eq!(
+        result.metadata.unwrap().evidence.unwrap()["image_target"],
+        "approved_judge"
+    );
+    let image = &route.target_models()[&switchyard_protocol::ModelId::from("approved_judge")];
+    assert_eq!(image.client, "approved");
     let specialist = &route.target_models()[&switchyard_protocol::ModelId::from("private_fast")];
     assert_eq!(specialist.client, "approved");
     assert_eq!(specialist.id.as_str(), "shared-model");

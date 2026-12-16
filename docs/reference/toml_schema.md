@@ -447,6 +447,73 @@ The example uses an OpenAI-compatible provider without authentication.
 python3 examples/delegation/harness.py "Translate Hello into Spanish using the specialist."
 ```
 
+#### Defer user images
+
+Set the optional `image_target` on the delegation route to choose one model
+for simple image work. The lead decides whether to forward or inspect an image.
+The route chooses the destination. Omit `image_target` to send images directly
+to the lead as usual.
+
+```toml
+[routes.team]
+id = "team"
+type = "delegation"
+orchestrator_target = "lead"
+image_target = "vision"
+
+[[routes.team.delegates]]
+target = "translator"
+description = "English to Spanish translation"
+when = "Translate everyday text."
+```
+
+Here `switchyard_delegate` offers only `translator`. The harness sends
+`forward_image()` calls to `vision`. Use models that support images and tool
+calls for `lead` and `vision`. Authorize the vision model to see the conversation
+and selected images. The [example route](../../examples/delegation/routes.toml)
+defines all three targets. Set their provider model IDs and run this from the
+repository root with two PNG files of English signs.
+
+```python
+import asyncio
+import base64
+from pathlib import Path
+
+from examples.delegation.harness import run
+
+parts = [{"type": "text", "text": "Translate both signs into Spanish. Check unclear words."}]
+for path in ("first.png", "second.png"):
+    data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+    parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}})
+
+history = [{"role": "user", "content": parts}]
+print(asyncio.run(run(history)))
+```
+
+The lead first sees the text and numbered references such as `img_1` and
+`img_2`. It can call either tool or use both in sequence.
+
+- `forward_image()` sends the images and the user's request
+  to the configured image specialist. Optional `assignment` and `image_ids` narrow the work.
+  The lead receives a self-contained handback with `inherit_trajectory=false`.
+- `attach_image(image_ids=["img_2"])` lets the lead inspect the second image.
+  It stays visible on subsequent lead turns in this run. Ordinary delegates
+  still see only references.
+
+Omitting `image_ids` selects all images in the latest user message. Use explicit
+IDs for earlier images. Multiple selections preserve their original order.
+IDs are local to one run.
+
+The [Python helper](../../switchyard/libsy/deferred_images.py) handles user
+`image_url` parts in Chat and `input_image` parts in Responses. Start with
+`DeferredImages(history)` before the first model call. Append turns to the
+masked history and use `lead_view` or `forward` to build each recipient's copy.
+Pass this turn's `outcome.metadata.evidence["image_target"]` to `forward` so
+target requirements apply even when the route selects an alternative.
+Use `tools(chat=False)` for Responses. The host manages any media in
+tool outputs separately. The helper does not fetch URLs or control text the
+specialist chooses to include in its handback.
+
 ### `random`
 
 Splits traffic across targets. See
